@@ -1,0 +1,13 @@
+{
+  "name": "trenx-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TRENX — AI-powered SEO intelligence & keyword research platform by INGSOL",
+  "scripts": {
+    "dev:frontend": "npm --prefix frontend run dev",
+    "dev:backend": "npm --prefix backend run dev",
+    "build:frontend": "npm --prefix frontend run build",
+    "build:backend": "npm --prefix backend run build",
+    "test:backend": "npm --prefix backend test"
+  }
+}
