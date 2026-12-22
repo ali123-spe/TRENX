@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Sparkles, Globe, FileText, Hash, Tag, TrendingUp } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Sparkles, Globe, FileText, Hash, Tag, TrendingUp, Factory } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { useProject } from '../contexts/ProjectContext';
 import type { DiscoveredKeyword, KeywordAnalyticsBundle } from '../types';
@@ -22,6 +22,41 @@ import {
 
 type InputMode = 'article' | 'topic' | 'seed_keyword' | 'url';
 
+interface IndustryProfile {
+  id: string;
+  name: string;
+  description: string;
+  focusAreas: string[];
+  prioritizeB2BIntent: boolean;
+}
+
+const FALLBACK_PROFILES: IndustryProfile[] = [
+  {
+    id: 'ingsol-industrial',
+    name: 'INGSOL — Industrial & Manufacturing',
+    description:
+      'B2B industrial technology, factory automation, packaging, energy, and smart manufacturing.',
+    focusAreas: [
+      'Industrial Automation',
+      'Flexible Packaging Manufacturing',
+      'SCADA and MES',
+      'Industrial IoT',
+      'Digital Transformation',
+      'Industrial AI',
+      'Predictive Maintenance',
+      'Industrial Solar',
+    ],
+    prioritizeB2BIntent: true,
+  },
+  {
+    id: 'custom',
+    name: 'Custom Industry',
+    description: 'Specify a custom industry or vertical manually.',
+    focusAreas: [],
+    prioritizeB2BIntent: false,
+  },
+];
+
 interface DiscoverResponse {
   source_origin: 'ai_generated';
   provider: string;
@@ -31,6 +66,11 @@ interface DiscoverResponse {
   main_topic?: string;
   missing_opportunities?: string[];
   content_gaps?: string[];
+  industry_profile?: {
+    id: string;
+    name: string;
+    focusAreas: string[];
+  };
   keywords: DiscoveredKeyword[];
 }
 
@@ -48,9 +88,38 @@ export const DiscoverPage: React.FC = () => {
   const { activeProjectId } = useProject();
   const [mode, setMode] = useState<InputMode>('article');
   const [content, setContent] = useState('');
-  const [country, setCountry] = useState('US');
+  const [country, setCountry] = useState('IN');
   const [language, setLanguage] = useState('en');
-  const [industry, setIndustry] = useState('Technology & SaaS');
+  const [profiles, setProfiles] = useState<IndustryProfile[]>(FALLBACK_PROFILES);
+  const [profileId, setProfileId] = useState('ingsol-industrial');
+  const [selectedFocusAreas, setSelectedFocusAreas] = useState<string[]>(
+    FALLBACK_PROFILES[0].focusAreas
+  );
+  const [customIndustry, setCustomIndustry] = useState('');
+
+  useEffect(() => {
+    apiRequest<{ profiles: IndustryProfile[] }>('/discover/profiles')
+      .then((res) => {
+        if (res.profiles?.length) {
+          setProfiles(res.profiles);
+          const def = res.profiles.find((p) => p.id === 'ingsol-industrial') ?? res.profiles[0];
+          setProfileId(def.id);
+          setSelectedFocusAreas(def.focusAreas);
+        }
+      })
+      .catch(() => null);
+  }, []);
+
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === profileId) ?? profiles[0],
+    [profiles, profileId]
+  );
+
+  const toggleFocusArea = (area: string) => {
+    setSelectedFocusAreas((prev) =>
+      prev.includes(area) ? prev.filter((a) => a !== area) : [...prev, area]
+    );
+  };
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -72,7 +141,9 @@ export const DiscoverPage: React.FC = () => {
           content,
           country,
           language,
-          industry,
+          industryProfileId: profileId,
+          industryFocusAreas: selectedFocusAreas,
+          industry: profileId === 'custom' ? customIndustry : activeProfile.name,
           projectId: activeProjectId,
         }),
       });
@@ -260,9 +331,9 @@ export const DiscoverPage: React.FC = () => {
               value={country}
               onChange={(e) => setCountry(e.target.value)}
               options={[
+                { value: 'IN', label: 'India (IN)' },
                 { value: 'US', label: 'United States (US)' },
                 { value: 'GB', label: 'United Kingdom (GB)' },
-                { value: 'IN', label: 'India (IN)' },
                 { value: 'CA', label: 'Canada (CA)' },
                 { value: 'AU', label: 'Australia (AU)' },
                 { value: 'DE', label: 'Germany (DE)' },
@@ -281,13 +352,58 @@ export const DiscoverPage: React.FC = () => {
                 { value: 'ar', label: 'Arabic (ar)' },
               ]}
             />
-            <Input
-              label="Industry / Category"
-              value={industry}
-              onChange={(e) => setIndustry(e.target.value)}
-              placeholder="e.g. FinTech, Healthcare, SaaS"
+            <Select
+              label="Industry Intelligence Profile"
+              value={profileId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setProfileId(nextId);
+                const found = profiles.find((p) => p.id === nextId);
+                setSelectedFocusAreas(found?.focusAreas ?? []);
+              }}
+              options={profiles.map((p) => ({ value: p.id, label: p.name }))}
             />
           </div>
+
+          {profileId === 'custom' ? (
+            <Input
+              label="Custom Industry / Vertical"
+              value={customIndustry}
+              onChange={(e) => setCustomIndustry(e.target.value)}
+              placeholder="e.g. FinTech, Healthcare, Logistics"
+            />
+          ) : (
+            <div className="rounded-md border border-[#1F2430] bg-[#0B0D13] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-200">
+                  <Factory className="h-3.5 w-3.5 text-indigo-400" />
+                  Active Focus Areas ({selectedFocusAreas.length}/{activeProfile.focusAreas.length})
+                </span>
+                {activeProfile.prioritizeB2BIntent && (
+                  <Badge variant="accent">B2B Industrial Intent Priority</Badge>
+                )}
+              </div>
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {activeProfile.focusAreas.map((area) => {
+                  const active = selectedFocusAreas.includes(area);
+                  return (
+                    <button
+                      key={area}
+                      type="button"
+                      onClick={() => toggleFocusArea(area)}
+                      className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'border-indigo-500/40 bg-indigo-500/15 text-indigo-200'
+                          : 'border-[#252B3B] bg-[#101218] text-gray-500 hover:text-gray-300'
+                      }`}
+                    >
+                      {area}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center justify-between pt-1">
             <p className="text-[11px] text-gray-500">

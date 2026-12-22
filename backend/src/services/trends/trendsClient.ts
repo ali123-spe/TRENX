@@ -1,7 +1,8 @@
 import { env } from '../../config/env.js';
 import { MemoryCache } from '../../utils/cache.js';
 
-const trendsCache = new MemoryCache(env.CACHE_TTL_SECONDS);
+const TRENDS_CACHE_TTL_SECONDS = 86_400; // 24 hours
+const trendsCache = new MemoryCache(TRENDS_CACHE_TTL_SECONDS);
 
 function buildHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -14,11 +15,12 @@ function buildHeaders(): Record<string, string> {
 async function callTrendsService<T>(
   path: string,
   method: 'GET' | 'POST',
-  body?: unknown
+  body?: unknown,
+  timeoutMs = 90_000
 ): Promise<T> {
   const url = `${env.TRENDS_SERVICE_URL.replace(/\/$/, '')}${path}`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(url, {
@@ -58,10 +60,30 @@ export const trendsClient = {
     cat: number;
     gprop: string;
   }) {
-    const key = `trends:bundle:${JSON.stringify(params)}`;
-    return trendsCache.coalesce(key, () =>
-      callTrendsService('/keyword-bundle', 'POST', params)
+    const key = `trends:bundle:${JSON.stringify({
+      keyword: params.keyword.trim().toLowerCase(),
+      timeframe: params.timeframe,
+      geo: params.geo.trim().toUpperCase(),
+      cat: params.cat,
+      gprop: params.gprop,
+    })}`;
+    const cached = trendsCache.get<{
+      interest_over_time?: { status?: string };
+    }>(key);
+    if (cached && cached.interest_over_time?.status === 'ok') {
+      return cached;
+    }
+    const fresh = await trendsCache.coalesce(
+      key,
+      () => callTrendsService('/keyword-bundle', 'POST', params),
+      TRENDS_CACHE_TTL_SECONDS
     );
+    const typed = fresh as { interest_over_time?: { status?: string } };
+    if (typed?.interest_over_time?.status !== 'ok') {
+      // Never cache failed/unavailable responses for 24h
+      trendsCache.set(key, fresh, 15);
+    }
+    return fresh;
   },
 
   async compareKeywords(params: {
@@ -71,13 +93,32 @@ export const trendsClient = {
     cat: number;
     gprop: string;
   }) {
-    const key = `trends:compare:${JSON.stringify(params)}`;
-    return trendsCache.coalesce(key, () =>
-      callTrendsService('/compare', 'POST', params)
+    const key = `trends:compare:${JSON.stringify({
+      keywords: params.keywords.map((k) => k.trim().toLowerCase()),
+      timeframe: params.timeframe,
+      geo: params.geo.trim().toUpperCase(),
+      cat: params.cat,
+      gprop: params.gprop,
+    })}`;
+    const cached = trendsCache.get<{
+      interest_over_time?: { status?: string };
+    }>(key);
+    if (cached && cached.interest_over_time?.status === 'ok') {
+      return cached;
+    }
+    const fresh = await trendsCache.coalesce(
+      key,
+      () => callTrendsService('/compare', 'POST', params),
+      TRENDS_CACHE_TTL_SECONDS
     );
+    const typed = fresh as { interest_over_time?: { status?: string } };
+    if (typed?.interest_over_time?.status !== 'ok') {
+      trendsCache.set(key, fresh, 15);
+    }
+    return fresh;
   },
 
   async getHealth() {
-    return callTrendsService<{ status: string; provider: string }>('/health', 'GET');
+    return callTrendsService<Record<string, unknown>>('/health', 'GET');
   },
 };

@@ -143,6 +143,43 @@ projectsRouter.post('/', requireAuth, async (req: AuthenticatedRequest, res, nex
   }
 });
 
+const updateProjectSchema = z.object({
+  name: z.string().min(1).max(120),
+  description: z.string().max(500).optional(),
+});
+
+projectsRouter.patch('/:id', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const id = z.string().uuid().parse(req.params.id);
+    const body = updateProjectSchema.parse(req.body);
+    const { data, error } = await req.supabase!
+      .from('research_projects')
+      .update({
+        name: body.name,
+        ...(body.description !== undefined ? { description: body.description } : {}),
+      })
+      .eq('id', id)
+      .eq('user_id', req.user!.id)
+      .select()
+      .single();
+
+    if (error) throw new AppError(error.message, 500);
+
+    await req.supabase!.from('activity_logs').insert({
+      user_id: req.user!.id,
+      project_id: data.id,
+      action: 'project_renamed',
+      entity_type: 'research_project',
+      entity_id: data.id,
+      metadata: { name: data.name },
+    });
+
+    res.json({ project: data });
+  } catch (err) {
+    next(err);
+  }
+});
+
 projectsRouter.delete('/:id', requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
     const id = z.string().uuid().parse(req.params.id);

@@ -114,10 +114,12 @@ export interface RelatedTopicItem {
 
 export interface TrendsPayload<T> {
   status: 'ok' | 'partial' | 'unavailable';
+  data_state?: 'LIVE' | 'CACHED' | 'UNAVAILABLE';
   provider: string;
   metric_type: 'relative_interest_0_100';
   retrieved_at: string;
   cached: boolean;
+  stale?: boolean;
   reason?: string;
   data: T | null;
 }

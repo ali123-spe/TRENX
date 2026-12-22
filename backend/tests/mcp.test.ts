@@ -205,7 +205,7 @@ test('TRENX Trends MCP server registers all 5 Trends tools and handles unavailab
       transport: 'inmemory',
       enabled: true,
       configured: true,
-      timeoutMs: 5000,
+      timeoutMs: 20000,
     },
     createTrendsMcpServer
   );

@@ -51,6 +51,14 @@ export interface DiscoveryInput {
   country: string;
   language: string;
   industry?: string;
+  industryProfile?: {
+    id: string;
+    name: string;
+    focusAreas: string[];
+    targetAudience: string;
+    prioritizeB2BIntent: boolean;
+    excludedThemes: string[];
+  };
 }
 
 export interface InsightsInput {

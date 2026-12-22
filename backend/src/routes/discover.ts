@@ -1,5 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import {
+  DEFAULT_INDUSTRY_PROFILES,
+  resolveIndustryProfile,
+} from '../config/industryProfiles.js';
 import { AuthenticatedRequest } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { createAIProvider } from '../services/ai/providers.js';
@@ -12,8 +16,14 @@ const discoverSchema = z.object({
   content: z.string().min(2).max(50000),
   country: z.string().min(2).max(10).default('US'),
   language: z.string().min(2).max(10).default('en'),
-  industry: z.string().max(100).optional(),
+  industry: z.string().max(120).optional(),
+  industryProfileId: z.string().max(64).optional(),
+  industryFocusAreas: z.array(z.string().max(100)).max(15).optional(),
   projectId: z.string().uuid().optional().nullable(),
+});
+
+discoverRouter.get('/profiles', (_req, res) => {
+  res.json({ profiles: DEFAULT_INDUSTRY_PROFILES });
 });
 
 discoverRouter.post('/', async (req: AuthenticatedRequest, res, next) => {
@@ -31,13 +41,20 @@ discoverRouter.post('/', async (req: AuthenticatedRequest, res, next) => {
       analysisText = `Title: ${extracted.title}\n\n${extracted.text}`;
     }
 
+    const industryProfile = resolveIndustryProfile(
+      body.industryProfileId,
+      body.industry,
+      body.industryFocusAreas
+    );
+
     const ai = createAIProvider();
     const result = await ai.discoverKeywords({
       sourceType: body.sourceType,
       content: analysisText,
       country: body.country,
       language: body.language,
-      industry: body.industry,
+      industry: industryProfile.name,
+      industryProfile,
     });
 
     let persistedKeywords = result.keywords;
@@ -55,7 +72,7 @@ discoverRouter.post('/', async (req: AuthenticatedRequest, res, next) => {
           raw_content: analysisText.slice(0, 20000),
           target_country: body.country,
           language: body.language,
-          industry: body.industry ?? null,
+          industry: industryProfile.name,
         })
         .select('id')
         .single();
@@ -116,6 +133,11 @@ discoverRouter.post('/', async (req: AuthenticatedRequest, res, next) => {
       main_topic: result.main_topic,
       missing_opportunities: result.missing_opportunities,
       content_gaps: result.content_gaps,
+      industry_profile: {
+        id: industryProfile.id,
+        name: industryProfile.name,
+        focusAreas: industryProfile.focusAreas,
+      },
       keywords: persistedKeywords,
     });
   } catch (err) {

@@ -45,7 +45,12 @@ workspaceRouter.get('/keywords', async (req: AuthenticatedRequest, res, next) =>
 
     const { data, error } = await query;
     if (error) throw new AppError(error.message, 500);
-    res.json({ keywords: data ?? [] });
+    const mapped = (data ?? []).map((row) => ({
+      ...row,
+      intent: row.search_intent ?? row.intent ?? 'informational',
+      relevance_score: Number(row.relevance_score ?? 0),
+    }));
+    res.json({ keywords: mapped });
   } catch (err) {
     next(err);
   }
@@ -76,13 +81,37 @@ workspaceRouter.post('/keywords/save', requireAuth, async (req: AuthenticatedReq
       throw new AppError('projectId and keyword are required to save a new keyword.', 400);
     }
 
+    const { data: existing } = await req.supabase!
+      .from('keywords')
+      .select('id')
+      .eq('user_id', req.user!.id)
+      .eq('project_id', body.projectId)
+      .ilike('keyword', body.keyword.trim())
+      .maybeSingle();
+
+    if (existing) {
+      const { data: updated, error: upErr } = await req.supabase!
+        .from('keywords')
+        .update({
+          is_saved: body.is_saved,
+          ...(body.collectionId !== undefined ? { collection_id: body.collectionId } : {}),
+        })
+        .eq('id', existing.id)
+        .eq('user_id', req.user!.id)
+        .select()
+        .single();
+      if (upErr) throw new AppError(upErr.message, 500);
+      res.json({ keyword: updated });
+      return;
+    }
+
     const { data, error } = await req.supabase!
       .from('keywords')
       .insert({
         user_id: req.user!.id,
         project_id: body.projectId,
         collection_id: body.collectionId ?? null,
-        keyword: body.keyword,
+        keyword: body.keyword.trim(),
         category: body.category ?? 'related',
         search_intent: body.intent ?? 'informational',
         relevance_score: body.relevance_score ?? 80,

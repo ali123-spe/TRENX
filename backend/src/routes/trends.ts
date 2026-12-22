@@ -37,6 +37,13 @@ function unavailablePayload(reason: string) {
   };
 }
 
+function describeTrendsError(err: unknown): string {
+  if (err instanceof Error && err.name === 'AbortError') {
+    return 'Trends microservice request timed out while querying Google Trends.';
+  }
+  return 'Trends microservice is unreachable. Start trends-service on port 8001.';
+}
+
 trendsRouter.get('/capabilities', async (_req, res) => {
   try {
     const caps = await trendsClient.getCapabilities();
@@ -103,8 +110,8 @@ trendsRouter.post('/keyword-bundle', async (req: AuthenticatedRequest, res, next
       }
 
       res.json(bundle);
-    } catch {
-      const reason = 'Trends microservice is unreachable. Start trends-service on port 8001.';
+    } catch (err) {
+      const reason = describeTrendsError(err);
       res.json({
         keyword: body.keyword,
         timeframe: body.timeframe,
@@ -125,13 +132,24 @@ trendsRouter.post('/keyword-bundle', async (req: AuthenticatedRequest, res, next
 trendsRouter.post('/compare', async (req: AuthenticatedRequest, res, next) => {
   try {
     const body = compareSchema.parse(req.body);
+    const seen = new Set<string>();
+    const uniqueKeywords: string[] = [];
+    for (const kw of body.keywords) {
+      const trimmed = kw.trim();
+      const lower = trimmed.toLowerCase();
+      if (trimmed && !seen.has(lower)) {
+        seen.add(lower);
+        uniqueKeywords.push(trimmed);
+      }
+    }
+    const normalizedBody = { ...body, keywords: uniqueKeywords };
     try {
-      const result = await trendsClient.compareKeywords(body);
+      const result = await trendsClient.compareKeywords(normalizedBody);
 
       if (req.supabase && req.user) {
         await req.supabase.from('keyword_comparisons').insert({
           user_id: req.user.id,
-          keywords: body.keywords,
+          keywords: uniqueKeywords,
           timeframe: body.timeframe,
           geo: body.geo,
           search_type: body.gprop,
@@ -140,8 +158,8 @@ trendsRouter.post('/compare', async (req: AuthenticatedRequest, res, next) => {
       }
 
       res.json(result);
-    } catch {
-      const reason = 'Trends microservice is unreachable. Start trends-service on port 8001.';
+    } catch (err) {
+      const reason = describeTrendsError(err);
       res.json({
         keywords: body.keywords,
         timeframe: body.timeframe,

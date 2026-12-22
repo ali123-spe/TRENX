@@ -11,10 +11,12 @@ def utc_now_iso() -> str:
 
 class TrendsPayload(BaseModel, Generic[T]):
     status: Literal["ok", "partial", "unavailable"]
+    data_state: Literal["LIVE", "CACHED", "UNAVAILABLE"] = "LIVE"
     provider: str
     metric_type: Literal["relative_interest_0_100"] = "relative_interest_0_100"
     retrieved_at: str = Field(default_factory=utc_now_iso)
     cached: bool = False
+    stale: bool = False
     reason: Optional[str] = None
     data: Optional[T] = None
 

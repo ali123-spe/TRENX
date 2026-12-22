@@ -4,7 +4,15 @@ from typing import Any, Callable, Dict, List, Optional
 from pytrends_next import ResponseError, TooManyRequestsError, TrendReq
 
 from ..core.config import Settings
-from ..core.resilience import RequestThrottler, TTLCache, execute_with_backoff
+from ..core.resilience import (
+    CircuitBreaker,
+    RequestThrottler,
+    TTLCache,
+    TrendsMetrics,
+    TrendsRequestQueue,
+    execute_with_backoff,
+    parse_retry_after_seconds,
+)
 from ..models.schemas import (
     CapabilitiesResponse,
     FilterOption,
@@ -83,13 +91,26 @@ class PyTrendsNextProvider(TrendsProvider):
         settings: Settings,
         cache: Optional[TTLCache] = None,
         throttler: Optional[RequestThrottler] = None,
+        circuit_breaker: Optional[CircuitBreaker] = None,
+        metrics: Optional[TrendsMetrics] = None,
+        queue: Optional[TrendsRequestQueue] = None,
         client_factory: Optional[Callable[[], TrendReq]] = None,
     ) -> None:
         self._settings = settings
-        self._cache = cache or TTLCache(ttl_seconds=settings.cache_ttl_seconds)
+        self._cache = cache or TTLCache(
+            ttl_seconds=settings.cache_ttl_seconds,
+            db_path=settings.cache_db_path,
+            deserializer=lambda raw: TrendsPayload.model_validate(raw),
+        )
         self._throttler = throttler or RequestThrottler(
             min_interval_seconds=settings.min_request_interval_seconds
         )
+        self._circuit_breaker = circuit_breaker or CircuitBreaker(
+            failure_threshold=settings.circuit_breaker_threshold,
+            cooldown_seconds=settings.circuit_breaker_cooldown_seconds,
+        )
+        self._metrics = metrics or TrendsMetrics()
+        self._queue = queue or TrendsRequestQueue(self._throttler)
         self._client_factory = client_factory or (
             lambda: TrendReq(
                 hl="en-US",
@@ -98,6 +119,15 @@ class PyTrendsNextProvider(TrendsProvider):
                 retries=0,  # handled by execute_with_backoff
             )
         )
+
+    def get_diagnostics(self) -> Dict[str, Any]:
+        return {
+            "provider": self.provider_name,
+            "cache_entries": self._cache.size(),
+            "cache_ttl_seconds": self._settings.cache_ttl_seconds,
+            "circuit_breaker": self._circuit_breaker.status(),
+            "metrics": self._metrics.snapshot(),
+        }
 
     def get_capabilities(self) -> CapabilitiesResponse:
         return CapabilitiesResponse(
@@ -135,28 +165,99 @@ class PyTrendsNextProvider(TrendsProvider):
     def _cache_key(self, op: str, params: Dict[str, Any]) -> str:
         return f"{op}:{json.dumps(params, sort_keys=True)}"
 
-    def _run_upstream(self, fn: Callable[[TrendReq], Any]) -> Any:
-        def _call() -> Any:
-            self._throttler.wait_turn()
-            client = self._client_factory()
-            return fn(client)
+    def _run_upstream(self, key: str, fn: Callable[[TrendReq], Any]) -> Any:
+        allowed, remaining = self._circuit_breaker.allow_request()
+        if not allowed:
+            raise TooManyRequestsError(
+                f"Circuit breaker open for Google Trends cooldown ({remaining}s remaining)."
+            )
 
-        return execute_with_backoff(
-            _call,
-            max_retries=self._settings.max_retries,
-            backoff_base_seconds=self._settings.backoff_base_seconds,
-            retryable_exceptions=(TooManyRequestsError, ResponseError, TimeoutError, OSError),
-        )
+        def _on_retry(exc: BaseException) -> None:
+            if isinstance(exc, TooManyRequestsError):
+                self._metrics.inc("rate_limit_429_count")
+                self._circuit_breaker.record_429(parse_retry_after_seconds(exc))
+
+        def _queued_call() -> Any:
+            return execute_with_backoff(
+                lambda: fn(self._client_factory()),
+                max_retries=self._settings.max_retries,
+                backoff_base_seconds=self._settings.backoff_base_seconds,
+                retryable_exceptions=(TooManyRequestsError, ResponseError, TimeoutError, OSError),
+                on_retry=_on_retry,
+            )
+
+        result = self._queue.run_coalesced(key, _queued_call, metrics=self._metrics)
+        self._circuit_breaker.record_success()
+        return result
 
     def _unavailable(self, reason: str, data: Any = None) -> TrendsPayload[Any]:
         return TrendsPayload(
             status="unavailable",
+            data_state="UNAVAILABLE",
             provider=self.provider_name,
             retrieved_at=utc_now_iso(),
             cached=False,
+            stale=False,
             reason=reason,
             data=data,
         )
+
+    def _execute_cached(
+        self,
+        key: str,
+        fetcher: Callable[[], TrendsPayload[Any]],
+        error_prefix: str,
+    ) -> TrendsPayload[Any]:
+        self._metrics.inc("total_requests")
+        lookup = self._cache.get_with_meta(key)
+
+        if lookup is not None and not lookup.is_stale:
+            self._metrics.inc("cache_hits")
+            return lookup.value.model_copy(
+                update={"data_state": "CACHED", "cached": True, "stale": False}
+            )
+
+        # Stale cache hit: return immediately without blocking UI, and schedule async refresh
+        if lookup is not None and lookup.is_stale:
+            self._metrics.inc("stale_hits")
+            allowed, _ = self._circuit_breaker.allow_request()
+            if allowed:
+                def _bg_refresh() -> None:
+                    try:
+                        fresh = fetcher()
+                        if fresh.status == "ok":
+                            self._cache.set(key, fresh)
+                    except Exception:
+                        pass
+
+                self._queue.schedule_background(key, _bg_refresh, metrics=self._metrics)
+
+            return lookup.value.model_copy(
+                update={
+                    "data_state": "CACHED",
+                    "cached": True,
+                    "stale": True,
+                    "reason": (
+                        "Showing cached/stale Trends data from "
+                        f"{lookup.value.retrieved_at} while refreshing in background."
+                    ),
+                }
+            )
+
+        self._metrics.inc("cache_misses")
+        try:
+            fresh = fetcher()
+            if fresh.status == "ok":
+                live_payload = fresh.model_copy(update={"data_state": "LIVE"})
+                self._cache.set(key, live_payload)
+                return live_payload
+            return fresh
+        except TooManyRequestsError as exc:
+            return self._unavailable(
+                str(exc) or "Upstream Google Trends rate limit (HTTP 429) exceeded after retries."
+            )
+        except Exception as exc:
+            return self._unavailable(f"{error_prefix}: {exc}")
 
     def get_interest_over_time(
         self,
@@ -174,19 +275,16 @@ class PyTrendsNextProvider(TrendsProvider):
             "iot",
             {"keywords": keywords, "timeframe": timeframe, "geo": geo, "cat": cat, "gprop": gprop},
         )
-        cached = self._cache.get(key)
-        if cached is not None:
-            return cached.model_copy(update={"cached": True})
-
         resolved_tf = _resolve_timeframe(timeframe)
-        try:
+
+        def _fetch_payload() -> TrendsPayload[List[TrendTimePoint]]:
             def _fetch(client: TrendReq) -> Any:
                 client.build_payload(
                     keywords, cat=cat, timeframe=resolved_tf, geo=geo, gprop=gprop
                 )
                 return client.interest_over_time()
 
-            raw = self._run_upstream(_fetch)
+            raw = self._run_upstream(key, _fetch)
             records = _to_records(raw)
             if not records:
                 return self._unavailable(
@@ -210,21 +308,16 @@ class PyTrendsNextProvider(TrendsProvider):
                     )
                 )
 
-            payload = TrendsPayload[List[TrendTimePoint]](
+            return TrendsPayload[List[TrendTimePoint]](
                 status="ok",
                 provider=self.provider_name,
                 retrieved_at=utc_now_iso(),
                 cached=False,
+                stale=False,
                 data=points,
             )
-            self._cache.set(key, payload)
-            return payload
-        except TooManyRequestsError:
-            return self._unavailable(
-                "Upstream Google Trends rate limit (HTTP 429) exceeded after retries."
-            )
-        except Exception as exc:
-            return self._unavailable(f"Trends provider error: {exc}")
+
+        return self._execute_cached(key, _fetch_payload, "Trends provider error")
 
     def get_interest_by_region(
         self,
@@ -250,12 +343,9 @@ class PyTrendsNextProvider(TrendsProvider):
                 "resolution": resolution,
             },
         )
-        cached = self._cache.get(key)
-        if cached is not None:
-            return cached.model_copy(update={"cached": True})
-
         resolved_tf = _resolve_timeframe(timeframe)
-        try:
+
+        def _fetch_payload() -> TrendsPayload[List[RegionInterestPoint]]:
             def _fetch(client: TrendReq) -> Any:
                 client.build_payload(
                     keywords, cat=cat, timeframe=resolved_tf, geo=geo, gprop=gprop
@@ -264,7 +354,7 @@ class PyTrendsNextProvider(TrendsProvider):
                     resolution=resolution, inc_low_vol=False, inc_geo_code=True
                 )
 
-            raw = self._run_upstream(_fetch)
+            raw = self._run_upstream(key, _fetch)
             records = _to_records(raw)
             if not records:
                 return self._unavailable(
@@ -289,21 +379,16 @@ class PyTrendsNextProvider(TrendsProvider):
             regions.sort(
                 key=lambda r: max(r.values.values()) if r.values else 0, reverse=True
             )
-            payload = TrendsPayload[List[RegionInterestPoint]](
+            return TrendsPayload[List[RegionInterestPoint]](
                 status="ok",
                 provider=self.provider_name,
                 retrieved_at=utc_now_iso(),
                 cached=False,
+                stale=False,
                 data=regions[:50],
             )
-            self._cache.set(key, payload)
-            return payload
-        except TooManyRequestsError:
-            return self._unavailable(
-                "Upstream Google Trends rate limit (HTTP 429) exceeded after retries."
-            )
-        except Exception as exc:
-            return self._unavailable(f"Trends regional provider error: {exc}")
+
+        return self._execute_cached(key, _fetch_payload, "Trends regional provider error")
 
     def get_related_queries(
         self,
@@ -321,19 +406,16 @@ class PyTrendsNextProvider(TrendsProvider):
             "rq",
             {"keyword": keyword, "timeframe": timeframe, "geo": geo, "cat": cat, "gprop": gprop},
         )
-        cached = self._cache.get(key)
-        if cached is not None:
-            return cached.model_copy(update={"cached": True})
-
         resolved_tf = _resolve_timeframe(timeframe)
-        try:
+
+        def _fetch_payload() -> TrendsPayload[RelatedQueriesBundle]:
             def _fetch(client: TrendReq) -> Any:
                 client.build_payload(
                     [keyword], cat=cat, timeframe=resolved_tf, geo=geo, gprop=gprop
                 )
                 return client.related_queries()
 
-            raw = self._run_upstream(_fetch)
+            raw = self._run_upstream(key, _fetch)
             kw_bucket = (raw or {}).get(keyword, {}) if isinstance(raw, dict) else {}
             top_records = _to_records(kw_bucket.get("top"))
             rising_records = _to_records(kw_bucket.get("rising"))
@@ -359,21 +441,16 @@ class PyTrendsNextProvider(TrendsProvider):
                     if r.get("query")
                 ],
             )
-            payload = TrendsPayload[RelatedQueriesBundle](
+            return TrendsPayload[RelatedQueriesBundle](
                 status="ok",
                 provider=self.provider_name,
                 retrieved_at=utc_now_iso(),
                 cached=False,
+                stale=False,
                 data=bundle,
             )
-            self._cache.set(key, payload)
-            return payload
-        except TooManyRequestsError:
-            return self._unavailable(
-                "Upstream Google Trends rate limit (HTTP 429) exceeded after retries."
-            )
-        except Exception as exc:
-            return self._unavailable(f"Related queries provider error: {exc}")
+
+        return self._execute_cached(key, _fetch_payload, "Related queries provider error")
 
     def get_related_topics(
         self,
@@ -391,19 +468,16 @@ class PyTrendsNextProvider(TrendsProvider):
             "rt",
             {"keyword": keyword, "timeframe": timeframe, "geo": geo, "cat": cat, "gprop": gprop},
         )
-        cached = self._cache.get(key)
-        if cached is not None:
-            return cached.model_copy(update={"cached": True})
-
         resolved_tf = _resolve_timeframe(timeframe)
-        try:
+
+        def _fetch_payload() -> TrendsPayload[RelatedTopicsBundle]:
             def _fetch(client: TrendReq) -> Any:
                 client.build_payload(
                     [keyword], cat=cat, timeframe=resolved_tf, geo=geo, gprop=gprop
                 )
                 return client.related_topics()
 
-            raw = self._run_upstream(_fetch)
+            raw = self._run_upstream(key, _fetch)
             kw_bucket = (raw or {}).get(keyword, {}) if isinstance(raw, dict) else {}
             top_records = _to_records(kw_bucket.get("top"))
             rising_records = _to_records(kw_bucket.get("rising"))
@@ -433,30 +507,22 @@ class PyTrendsNextProvider(TrendsProvider):
                     if r.get("topic_title")
                 ],
             )
-            payload = TrendsPayload[RelatedTopicsBundle](
+            return TrendsPayload[RelatedTopicsBundle](
                 status="ok",
                 provider=self.provider_name,
                 retrieved_at=utc_now_iso(),
                 cached=False,
+                stale=False,
                 data=bundle,
             )
-            self._cache.set(key, payload)
-            return payload
-        except TooManyRequestsError:
-            return self._unavailable(
-                "Upstream Google Trends rate limit (HTTP 429) exceeded after retries."
-            )
-        except Exception as exc:
-            return self._unavailable(f"Related topics provider error: {exc}")
+
+        return self._execute_cached(key, _fetch_payload, "Related topics provider error")
 
     def get_suggestions(self, keyword: str) -> TrendsPayload[List[SuggestionItem]]:
         key = self._cache_key("sug", {"keyword": keyword.lower().strip()})
-        cached = self._cache.get(key)
-        if cached is not None:
-            return cached.model_copy(update={"cached": True})
 
-        try:
-            raw = self._run_upstream(lambda client: client.suggestions(keyword))
+        def _fetch_payload() -> TrendsPayload[List[SuggestionItem]]:
+            raw = self._run_upstream(key, lambda client: client.suggestions(keyword))
             items = [
                 SuggestionItem(
                     mid=str(r.get("mid", "")),
@@ -469,18 +535,13 @@ class PyTrendsNextProvider(TrendsProvider):
             if not items:
                 return self._unavailable("No topic suggestions returned by Google Trends.")
 
-            payload = TrendsPayload[List[SuggestionItem]](
+            return TrendsPayload[List[SuggestionItem]](
                 status="ok",
                 provider=self.provider_name,
                 retrieved_at=utc_now_iso(),
                 cached=False,
+                stale=False,
                 data=items[:20],
             )
-            self._cache.set(key, payload)
-            return payload
-        except TooManyRequestsError:
-            return self._unavailable(
-                "Upstream Google Trends rate limit (HTTP 429) exceeded after retries."
-            )
-        except Exception as exc:
-            return self._unavailable(f"Suggestions provider error: {exc}")
+
+        return self._execute_cached(key, _fetch_payload, "Suggestions provider error")

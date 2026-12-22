@@ -2,7 +2,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from .core.config import Settings, get_settings
-from .models.schemas import KeywordsQueryRequest, SingleKeywordRequest
+from .models.schemas import KeywordsQueryRequest, SingleKeywordRequest, TrendsPayload, utc_now_iso
 from .providers.base import TrendsProvider
 from .providers.official_google_provider import OfficialGoogleTrendsProvider
 from .providers.pytrends_next_provider import PyTrendsNextProvider
@@ -43,7 +43,19 @@ def verify_internal_key(
 
 @app.get("/health")
 def health(provider: TrendsProvider = Depends(get_provider)) -> dict:
-    return {"status": "ok", "provider": provider.provider_name}
+    diag = (
+        provider.get_diagnostics()
+        if hasattr(provider, "get_diagnostics")
+        else {"provider": provider.provider_name}
+    )
+    return {"status": "ok", **diag}
+
+
+@app.get("/metrics", dependencies=[Depends(verify_internal_key)])
+def metrics(provider: TrendsProvider = Depends(get_provider)) -> dict:
+    if hasattr(provider, "get_diagnostics"):
+        return provider.get_diagnostics()
+    return {"provider": provider.provider_name}
 
 
 @app.get("/capabilities")
@@ -121,15 +133,37 @@ def keyword_bundle(
     body: SingleKeywordRequest,
     provider: TrendsProvider = Depends(get_provider),
 ):
+    iot = provider.get_interest_over_time(
+        [body.keyword], body.timeframe, body.geo, body.cat, body.gprop
+    )
+    if iot.status == "unavailable" and iot.reason and "429" in iot.reason:
+        rate_limited = TrendsPayload(
+            status="unavailable",
+            provider=provider.provider_name,
+            retrieved_at=utc_now_iso(),
+            cached=False,
+            reason=iot.reason,
+            data=None,
+        )
+        return {
+            "keyword": body.keyword,
+            "timeframe": body.timeframe,
+            "geo": body.geo,
+            "cat": body.cat,
+            "gprop": body.gprop,
+            "interest_over_time": iot,
+            "interest_by_region": rate_limited,
+            "related_queries": rate_limited,
+            "related_topics": rate_limited,
+        }
+
     return {
         "keyword": body.keyword,
         "timeframe": body.timeframe,
         "geo": body.geo,
         "cat": body.cat,
         "gprop": body.gprop,
-        "interest_over_time": provider.get_interest_over_time(
-            [body.keyword], body.timeframe, body.geo, body.cat, body.gprop
-        ),
+        "interest_over_time": iot,
         "interest_by_region": provider.get_interest_by_region(
             [body.keyword],
             body.timeframe,
@@ -152,21 +186,33 @@ def compare_keywords(
     body: KeywordsQueryRequest,
     provider: TrendsProvider = Depends(get_provider),
 ):
-    return {
-        "keywords": body.keywords,
-        "timeframe": body.timeframe,
-        "geo": body.geo,
-        "cat": body.cat,
-        "gprop": body.gprop,
-        "interest_over_time": provider.get_interest_over_time(
-            body.keywords, body.timeframe, body.geo, body.cat, body.gprop
-        ),
-        "interest_by_region": provider.get_interest_by_region(
+    iot = provider.get_interest_over_time(
+        body.keywords, body.timeframe, body.geo, body.cat, body.gprop
+    )
+    if iot.status == "unavailable" and iot.reason and "429" in iot.reason:
+        ibr = TrendsPayload(
+            status="unavailable",
+            provider=provider.provider_name,
+            retrieved_at=utc_now_iso(),
+            cached=False,
+            reason=iot.reason,
+            data=None,
+        )
+    else:
+        ibr = provider.get_interest_by_region(
             body.keywords,
             body.timeframe,
             body.geo,
             body.cat,
             body.gprop,
             "COUNTRY" if not body.geo else "REGION",
-        ),
+        )
+    return {
+        "keywords": body.keywords,
+        "timeframe": body.timeframe,
+        "geo": body.geo,
+        "cat": body.cat,
+        "gprop": body.gprop,
+        "interest_over_time": iot,
+        "interest_by_region": ibr,
     }

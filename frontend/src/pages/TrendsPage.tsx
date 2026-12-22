@@ -296,10 +296,23 @@ export const TrendsPage: React.FC = () => {
                 <CardTitle>Interest Over Time — &ldquo;{bundle.keyword}&rdquo;</CardTitle>
                 <CardDescription>
                   Provider: {bundle.interest_over_time.provider}
-                  {bundle.interest_over_time.cached ? ' (cached)' : ''}
+                  {bundle.interest_over_time.stale
+                    ? ` • Cached/Stale (retrieved ${new Date(bundle.interest_over_time.retrieved_at).toLocaleString()})`
+                    : bundle.interest_over_time.cached
+                    ? ' (cached)'
+                    : ''}
                 </CardDescription>
               </div>
-              <Badge variant="measured">0–100 Relative Scale</Badge>
+              <div className="flex items-center gap-1.5">
+                {bundle.interest_over_time.status !== 'ok' ? (
+                  <Badge variant="danger">UNAVAILABLE</Badge>
+                ) : bundle.interest_over_time.stale || bundle.interest_over_time.cached ? (
+                  <Badge variant="warning">CACHED</Badge>
+                ) : (
+                  <Badge variant="success">LIVE</Badge>
+                )}
+                <Badge variant="measured">0–100 Relative Scale</Badge>
+              </div>
             </CardHeader>
             {bundle.interest_over_time.status === 'ok' && iotPoints.length > 0 ? (
               <InterestOverTimeChart points={iotPoints} keywords={[bundle.keyword]} />

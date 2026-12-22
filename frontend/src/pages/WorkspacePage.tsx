@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Download, FolderPlus, Plus, Trash2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Bookmark, Check, Download, FolderPlus, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { useProject } from '../contexts/ProjectContext';
 import type { ActivityLog, ContentSource, DiscoveredKeyword, SavedCollection } from '../types';
@@ -13,21 +14,28 @@ import {
   EmptyState,
   ErrorBanner,
   Input,
+  Skeleton,
 } from '../components/ui';
 
 export const WorkspacePage: React.FC = () => {
-  const { projects, activeProjectId, refreshProjects } = useProject();
+  const { projects, activeProjectId, setActiveProjectId, refreshProjects } = useProject();
 
   const [newProjectName, setNewProjectName] = useState('');
   const [newCollectionName, setNewCollectionName] = useState('');
+  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
+  const [editingProjectName, setEditingProjectName] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
   const [keywords, setKeywords] = useState<DiscoveredKeyword[]>([]);
   const [collections, setCollections] = useState<SavedCollection[]>([]);
   const [contentSources, setContentSources] = useState<ContentSource[]>([]);
   const [activity, setActivity] = useState<ActivityLog[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
   const loadWorkspace = async () => {
+    setLoading(true);
     const qs = activeProjectId ? `?projectId=${encodeURIComponent(activeProjectId)}` : '';
     try {
       const [kwRes, colRes, contentRes, actRes] = await Promise.all([
@@ -40,8 +48,10 @@ export const WorkspacePage: React.FC = () => {
       setCollections(colRes.collections);
       setContentSources(contentRes.content);
       setActivity(actRes.activity);
-    } catch {
-      // Unauthenticated or backend offline
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load workspace data.');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -69,13 +79,52 @@ export const WorkspacePage: React.FC = () => {
     }
   };
 
+  const handleRenameProject = async (id: string) => {
+    if (!editingProjectName.trim()) return;
+    setError(null);
+    try {
+      await apiRequest(`/projects/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: editingProjectName.trim() }),
+      });
+      setEditingProjectId(null);
+      setEditingProjectName('');
+      await refreshProjects();
+      await loadWorkspace();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to rename project.');
+    }
+  };
+
   const handleDeleteProject = async (id: string) => {
+    setError(null);
     try {
       await apiRequest(`/projects/${id}`, { method: 'DELETE' });
+      setConfirmDeleteId(null);
+      if (activeProjectId === id) {
+        setActiveProjectId(null);
+      }
       await refreshProjects();
       await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete project.');
+    }
+  };
+
+  const handleToggleSaveKeyword = async (kw: DiscoveredKeyword) => {
+    if (!kw.id) return;
+    setError(null);
+    try {
+      await apiRequest('/workspace/keywords/save', {
+        method: 'POST',
+        body: JSON.stringify({
+          keywordId: kw.id,
+          is_saved: !kw.is_saved,
+        }),
+      });
+      await loadWorkspace();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update saved keyword.');
     }
   };
 
@@ -160,23 +209,89 @@ export const WorkspacePage: React.FC = () => {
               Create
             </Button>
           </form>
-          {projects.length > 0 ? (
+          {loading ? (
+            <div className="space-y-2">
+              <Skeleton className="h-10" />
+              <Skeleton className="h-10" />
+            </div>
+          ) : projects.length > 0 ? (
             <div className="divide-y divide-[#1F2430]">
               {projects.map((p) => (
-                <div key={p.id} className="flex items-center justify-between py-2.5 text-xs">
-                  <div>
-                    <p className="font-medium text-gray-200">{p.name}</p>
-                    <p className="text-[11px] text-gray-500">
-                      {p.target_country} • {p.language}
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => handleDeleteProject(p.id)}
-                    className="rounded p-1 text-gray-500 hover:bg-red-500/10 hover:text-red-400"
-                    aria-label="Delete project"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                <div key={p.id} className="flex items-center justify-between gap-2 py-2.5 text-xs">
+                  {editingProjectId === p.id ? (
+                    <div className="flex flex-1 items-center gap-2">
+                      <Input
+                        value={editingProjectName}
+                        onChange={(e) => setEditingProjectName(e.target.value)}
+                        className="h-7 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleRenameProject(p.id)}
+                        className="rounded p-1 text-emerald-400 hover:bg-emerald-500/10"
+                        aria-label="Confirm rename"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingProjectId(null)}
+                        className="rounded p-1 text-gray-400 hover:bg-[#161922]"
+                        aria-label="Cancel rename"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <p className="font-medium text-gray-200">{p.name}</p>
+                        <p className="text-[11px] text-gray-500">
+                          {p.target_country} • {p.language}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingProjectId(p.id);
+                            setEditingProjectName(p.name);
+                          }}
+                          className="rounded p-1 text-gray-500 hover:bg-[#161922] hover:text-gray-200"
+                          aria-label="Rename project"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        {confirmDeleteId === p.id ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteProject(p.id)}
+                              className="rounded bg-red-500/20 px-2 py-0.5 text-[11px] text-red-300 hover:bg-red-500/30"
+                            >
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="rounded px-1.5 py-0.5 text-[11px] text-gray-400 hover:bg-[#161922]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(p.id)}
+                            className="rounded p-1 text-gray-500 hover:bg-red-500/10 hover:text-red-400"
+                            aria-label="Delete project"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
               ))}
             </div>
@@ -246,7 +361,14 @@ export const WorkspacePage: React.FC = () => {
               <tbody className="divide-y divide-[#1F2430]">
                 {keywords.map((kw) => (
                   <tr key={kw.id || kw.keyword}>
-                    <td className="py-2 pr-4 font-medium text-gray-200">{kw.keyword}</td>
+                    <td className="py-2 pr-4 font-medium text-gray-200">
+                      <Link
+                        to={`/trends?q=${encodeURIComponent(kw.keyword)}`}
+                        className="hover:text-indigo-300"
+                      >
+                        {kw.keyword}
+                      </Link>
+                    </td>
                     <td className="py-2 pr-4">
                       <Badge>{kw.category}</Badge>
                     </td>
@@ -254,7 +376,16 @@ export const WorkspacePage: React.FC = () => {
                     <td className="py-2 pr-4 font-mono text-indigo-300 tabular-nums">
                       {Math.round(kw.relevance_score)}%
                     </td>
-                    <td className="py-2 text-gray-400">{kw.is_saved ? 'Yes' : 'No'}</td>
+                    <td className="py-2 text-gray-400">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSaveKeyword(kw)}
+                        className="inline-flex items-center gap-1 rounded border border-[#252B3B] bg-[#0B0D13] px-2 py-0.5 text-[11px] text-gray-300 hover:border-indigo-500/50 hover:text-white"
+                      >
+                        <Bookmark className="h-3 w-3" />
+                        {kw.is_saved ? 'Saved (Remove)' : 'Save'}
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>

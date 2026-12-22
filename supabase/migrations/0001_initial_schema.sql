@@ -32,6 +32,39 @@ CREATE TRIGGER trg_profiles_updated_at
   BEFORE UPDATE ON public.profiles
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
+-- Security guard: prevent authenticated users from escalating their own role
+-- via direct Supabase PostgREST/API INSERT or UPDATE calls.
+-- Only trusted server-side contexts (service_role JWT or postgres/supabase_admin)
+-- may assign or modify non-default roles. Normal profile updates (full_name, etc.)
+-- remain unaffected.
+CREATE OR REPLACE FUNCTION public.prevent_profile_role_escalation()
+RETURNS TRIGGER AS $$
+DECLARE
+  is_trusted_context BOOLEAN;
+BEGIN
+  is_trusted_context := (
+    COALESCE(auth.role(), '') = 'service_role'
+    OR current_user IN ('postgres', 'supabase_admin')
+  );
+
+  IF TG_OP = 'INSERT' AND NEW.role IS DISTINCT FROM 'member' AND NOT is_trusted_context THEN
+    RAISE EXCEPTION 'Permission denied: cannot self-assign privileged role'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF TG_OP = 'UPDATE' AND NEW.role IS DISTINCT FROM OLD.role AND NOT is_trusted_context THEN
+    RAISE EXCEPTION 'Permission denied: users cannot modify their own role'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, auth;
+
+CREATE TRIGGER trg_profiles_prevent_role_escalation
+  BEFORE INSERT OR UPDATE ON public.profiles
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_profile_role_escalation();
+
 -- Auto-provision profile on auth.users insert
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER AS $$

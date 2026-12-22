@@ -56,9 +56,18 @@ export const ComparePage: React.FC = () => {
   const [data, setData] = useState<CompareResponse | null>(null);
 
   const runComparison = async (kwList: string[]) => {
-    const cleaned = kwList.map((k) => k.trim()).filter(Boolean);
-    if (cleaned.length < 2) {
-      setError('Enter at least 2 keywords to compare.');
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const raw of kwList) {
+      const trimmed = raw.trim();
+      const key = trimmed.toLowerCase();
+      if (trimmed && !seen.has(key)) {
+        seen.add(key);
+        unique.push(trimmed);
+      }
+    }
+    if (unique.length < 2) {
+      setError('Enter at least 2 unique keywords to compare.');
       return;
     }
     setLoading(true);
@@ -67,7 +76,7 @@ export const ComparePage: React.FC = () => {
       const res = await apiRequest<CompareResponse>('/trends/compare', {
         method: 'POST',
         body: JSON.stringify({
-          keywords: cleaned.slice(0, 5),
+          keywords: unique.slice(0, 5),
           timeframe,
           geo,
           cat: 0,

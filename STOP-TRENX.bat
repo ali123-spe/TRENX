@@ -14,6 +14,8 @@ call :stop_trenx_service 8001 "Python Trends service" "app.main:app" "%LOG_DIR%\
 call :stop_trenx_service 4000 "Node.js backend" "backend" "%LOG_DIR%\backend-4000.pid"
 call :stop_trenx_service 5173 "React/Vite frontend" "frontend" "%LOG_DIR%\frontend-5173.pid"
 
+taskkill /FI "WINDOWTITLE eq TRENX-*" /T /F >nul 2>&1
+
 echo.
 echo [DONE] TRENX shutdown complete.
 exit /b 0
