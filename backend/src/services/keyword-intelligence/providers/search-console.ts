@@ -1,4 +1,4 @@
-import type { SearchConsoleProviderResult } from '../types.js';
+﻿import type { SearchConsoleProviderResult } from '../types.js';
 
 export interface SearchConsoleProvider {
   isConfigured(): boolean;
@@ -13,7 +13,7 @@ export class EnvSearchConsoleProvider implements SearchConsoleProvider {
     );
   }
 
-  async getKeywordPerformance(): Promise<SearchConsoleProviderResult> {
+  async getKeywordPerformance(_keyword: string): Promise<SearchConsoleProviderResult> {
     const retrievedAt = new Date().toISOString();
     if (!this.isConfigured()) {
       return {
@@ -43,3 +43,4 @@ export class EnvSearchConsoleProvider implements SearchConsoleProvider {
     };
   }
 }
+

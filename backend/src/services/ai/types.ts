@@ -75,3 +75,5 @@ export interface AIProvider {
   discoverKeywords(input: DiscoveryInput): Promise<KeywordDiscoveryOutput>;
   generateSeoInsights(input: InsightsInput): Promise<SeoInsightsOutput>;
 }
+
+export type SearchIntent = SeoInsightsOutput['search_intent'];

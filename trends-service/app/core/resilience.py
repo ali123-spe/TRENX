@@ -166,8 +166,7 @@ class RequestThrottler:
 
 class CircuitBreaker:
     """
-    Opens after repeated consecutive HTTP 429 failures to avoid hammering Google Trends
-    during rate-limit cooldowns.
+    Three-state circuit breaker with a single HALF_OPEN recovery probe.
     """
 
     def __init__(
@@ -181,39 +180,68 @@ class CircuitBreaker:
         self._clock = clock_fn
         self._consecutive_429 = 0
         self._open_until: float = 0.0
+        self._half_open_probe = False
         self._lock = threading.Lock()
 
     def allow_request(self) -> Tuple[bool, float]:
         with self._lock:
             now = self._clock()
+
             if self._open_until > now:
                 return False, round(self._open_until - now, 2)
+
+            if self._consecutive_429 >= self._threshold:
+                if self._half_open_probe:
+                    return False, 0.0
+
+                self._half_open_probe = True
+                return True, 0.0
+
             return True, 0.0
 
     def record_success(self) -> None:
         with self._lock:
             self._consecutive_429 = 0
             self._open_until = 0.0
+            self._half_open_probe = False
 
     def record_429(self, retry_after_seconds: Optional[float] = None) -> None:
         with self._lock:
             now = self._clock()
             self._consecutive_429 += 1
+
             if self._consecutive_429 >= self._threshold:
                 cooldown = max(self._cooldown, retry_after_seconds or 0.0)
                 self._open_until = now + cooldown
+
+            self._half_open_probe = False
+
+    def record_failure(self) -> None:
+        """Release a HALF_OPEN probe after a non-429 upstream failure."""
+        with self._lock:
+            if self._half_open_probe:
+                self._open_until = self._clock() + self._cooldown
+                self._half_open_probe = False
 
     def status(self) -> Dict[str, Any]:
         with self._lock:
             now = self._clock()
             is_open = self._open_until > now
-            state = "open" if is_open else ("half_open" if self._consecutive_429 >= self._threshold else "closed")
+
+            if is_open:
+                state = "open"
+            elif self._consecutive_429 >= self._threshold:
+                state = "half_open"
+            else:
+                state = "closed"
+
             return {
                 "state": state,
                 "consecutive_429s": self._consecutive_429,
-                "cooldown_remaining_seconds": round(max(0.0, self._open_until - now), 2),
+                "cooldown_remaining_seconds": round(
+                    max(0.0, self._open_until - now), 2
+                ),
             }
-
 
 class TrendsMetrics:
     """Thread-safe telemetry counters for Google Trends request management."""

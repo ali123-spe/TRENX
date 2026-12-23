@@ -1,4 +1,4 @@
-import type { GoogleAdsProviderResult } from '../types.js';
+﻿import type { GoogleAdsProviderResult } from '../types.js';
 
 export interface GoogleAdsProvider {
   isConfigured(): boolean;
@@ -13,7 +13,7 @@ export class EnvGoogleAdsProvider implements GoogleAdsProvider {
     );
   }
 
-  async getKeywordMetrics(): Promise<GoogleAdsProviderResult> {
+  async getKeywordMetrics(_keyword: string, _country: string, _language: string): Promise<GoogleAdsProviderResult> {
     const retrievedAt = new Date().toISOString();
     if (!this.isConfigured()) {
       return {
@@ -44,3 +44,4 @@ export class EnvGoogleAdsProvider implements GoogleAdsProvider {
     };
   }
 }
+

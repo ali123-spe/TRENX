@@ -1,4 +1,4 @@
-import cors from 'cors';
+﻿import cors from 'cors';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
@@ -10,6 +10,7 @@ import { authRouter } from './routes/auth.js';
 import { discoverRouter } from './routes/discover.js';
 import { healthRouter } from './routes/health.js';
 import { insightsRouter } from './routes/insights.js';
+import { keywordIntelligenceRouter } from './routes/keyword-intelligence.js';
 import { mcpRouter } from './routes/mcp.js';
 import { projectsRouter } from './routes/projects.js';
 import { trendsRouter } from './routes/trends.js';
@@ -44,6 +45,7 @@ app.use('/api/projects', projectsRouter);
 app.use('/api/discover', discoverRouter);
 app.use('/api/trends', trendsRouter);
 app.use('/api/insights', insightsRouter);
+app.use('/api/keyword-intelligence', keywordIntelligenceRouter);
 app.use('/api/workspace', workspaceRouter);
 app.use('/api/mcp', mcpRouter);
 
@@ -61,3 +63,4 @@ app.listen(env.PORT, () => {
     aiProvider: env.AI_PROVIDER,
   });
 });
+

@@ -172,23 +172,34 @@ class PyTrendsNextProvider(TrendsProvider):
                 f"Circuit breaker open for Google Trends cooldown ({remaining}s remaining)."
             )
 
-        def _on_retry(exc: BaseException) -> None:
-            if isinstance(exc, TooManyRequestsError):
-                self._metrics.inc("rate_limit_429_count")
-                self._circuit_breaker.record_429(parse_retry_after_seconds(exc))
-
         def _queued_call() -> Any:
-            return execute_with_backoff(
-                lambda: fn(self._client_factory()),
-                max_retries=self._settings.max_retries,
-                backoff_base_seconds=self._settings.backoff_base_seconds,
-                retryable_exceptions=(TooManyRequestsError, ResponseError, TimeoutError, OSError),
-                on_retry=_on_retry,
-            )
+            # Do not retry HTTP 429 responses. The circuit breaker must control
+            # recovery so a single HALF_OPEN probe cannot turn into a retry burst.
+            try:
+                return execute_with_backoff(
+                    lambda: fn(self._client_factory()),
+                    max_retries=self._settings.max_retries,
+                    backoff_base_seconds=self._settings.backoff_base_seconds,
+                    retryable_exceptions=(ResponseError, TimeoutError, OSError),
+                )
+            except TooManyRequestsError as exc:
+                self._metrics.inc("rate_limit_429_count")
+                self._circuit_breaker.record_429(
+                    parse_retry_after_seconds(exc)
+                )
+                raise
 
-        result = self._queue.run_coalesced(key, _queued_call, metrics=self._metrics)
-        self._circuit_breaker.record_success()
-        return result
+        try:
+            result = self._queue.run_coalesced(
+                key, _queued_call, metrics=self._metrics
+            )
+            self._circuit_breaker.record_success()
+            return result
+        except Exception:
+            # If the HALF_OPEN probe failed for a non-429 reason, release it
+            # and start a fresh cooldown rather than leaving recovery stuck.
+            self._circuit_breaker.record_failure()
+            raise
 
     def _unavailable(self, reason: str, data: Any = None) -> TrendsPayload[Any]:
         return TrendsPayload(
@@ -220,17 +231,18 @@ class PyTrendsNextProvider(TrendsProvider):
         # Stale cache hit: return immediately without blocking UI, and schedule async refresh
         if lookup is not None and lookup.is_stale:
             self._metrics.inc("stale_hits")
-            allowed, _ = self._circuit_breaker.allow_request()
-            if allowed:
-                def _bg_refresh() -> None:
-                    try:
-                        fresh = fetcher()
-                        if fresh.status == "ok":
-                            self._cache.set(key, fresh)
-                    except Exception:
-                        pass
+            def _bg_refresh() -> None:
+                try:
+                    fresh = fetcher()
+                    if fresh.status == "ok":
+                        self._cache.set(key, fresh)
+                except Exception:
+                    pass
 
-                self._queue.schedule_background(key, _bg_refresh, metrics=self._metrics)
+            # _run_upstream performs the breaker check and reserves the
+            # HALF_OPEN probe. Avoid checking here as well, or the same
+            # background refresh would consume its own recovery permission.
+            self._queue.schedule_background(key, _bg_refresh, metrics=self._metrics)
 
             return lookup.value.model_copy(
                 update={

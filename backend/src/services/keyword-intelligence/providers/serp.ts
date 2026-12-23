@@ -1,4 +1,4 @@
-import type { SerpProviderResult } from '../types.js';
+﻿import type { SerpProviderResult } from '../types.js';
 
 export interface SerpProvider {
   isConfigured(): boolean;
@@ -10,7 +10,7 @@ export class ConfigurableSerpProvider implements SerpProvider {
     return Boolean(process.env.SERP_API_KEY?.trim());
   }
 
-  async getSerpSnapshot(): Promise<SerpProviderResult> {
+  async getSerpSnapshot(_keyword: string, _country: string, _language: string): Promise<SerpProviderResult> {
     const retrievedAt = new Date().toISOString();
     if (!this.isConfigured()) {
       return {
@@ -35,3 +35,4 @@ export class ConfigurableSerpProvider implements SerpProvider {
     };
   }
 }
+
