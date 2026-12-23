@@ -128,7 +128,7 @@ export const SettingsPage: React.FC = () => {
                   label="Full Name"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  placeholder="INGSOL Team Member"
+                  placeholder="Your full name"
                 />
               )}
               <Input
@@ -137,7 +137,7 @@ export const SettingsPage: React.FC = () => {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@ingsol.com"
+                placeholder="name@company.com"
               />
               <Input
                 label="Password"

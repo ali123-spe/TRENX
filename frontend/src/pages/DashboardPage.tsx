@@ -54,7 +54,7 @@ export const DashboardPage: React.FC = () => {
       label: 'Research Projects',
       value: data?.total_projects ?? 0,
       icon: FolderKanban,
-      hint: 'Active INGSOL workspaces',
+      hint: 'Active research workspaces',
     },
     {
       label: 'Discovered Keywords',
@@ -82,7 +82,7 @@ export const DashboardPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-white">Overview</h1>
           <p className="text-xs text-gray-400">
-            TRENX SEO Intelligence &amp; Trends Command Center — Product by INGSOL
+            TRENX SEO Intelligence &amp; Trends Command Center
           </p>
         </div>
         <div className="flex items-center gap-2">

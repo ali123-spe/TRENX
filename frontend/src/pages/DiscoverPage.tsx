@@ -33,7 +33,7 @@ interface IndustryProfile {
 const FALLBACK_PROFILES: IndustryProfile[] = [
   {
     id: 'ingsol-industrial',
-    name: 'INGSOL — Industrial & Manufacturing',
+    name: 'Industrial & Manufacturing',
     description:
       'B2B industrial technology, factory automation, packaging, energy, and smart manufacturing.',
     focusAreas: [

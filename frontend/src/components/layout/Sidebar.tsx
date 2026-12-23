@@ -1,5 +1,5 @@
 import React from 'react';
-import { NavLink } from 'react-router-dom';
+import { Link, NavLink } from 'react-router-dom';
 import {
   LayoutDashboard,
   Sparkles,
@@ -51,19 +51,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ open, onClose }) => {
         }`}
       >
         <div className="flex h-14 items-center justify-between border-b border-[#1F2430] px-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-md border border-indigo-500/40 bg-indigo-600/20 text-xs font-bold tracking-tight text-indigo-300">
-              TX
-            </div>
-            <div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-sm font-semibold tracking-tight text-white">TRENX</span>
-                <span className="rounded border border-[#252B3B] bg-[#141720] px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wider text-gray-400">
-                  INGSOL
-                </span>
-              </div>
-            </div>
-          </div>
+          <Link to="/" className="flex items-center" onClick={onClose}>
+            <img
+              src="/trenx-logo.png"
+              alt="TRENX"
+              className="h-7 w-auto object-contain"
+            />
+          </Link>
           <button
             onClick={onClose}
             className="rounded p-1 text-gray-400 hover:bg-[#161922] hover:text-white lg:hidden"
